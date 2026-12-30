@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from app.db import connect
@@ -90,25 +92,41 @@ def run_job(job_id: str, topic: str, papers_per_search: int) -> None:
         update_stage(job_id, current_stage, "running")
         extractions: list[dict] = []
         used_paper_ids: set[str] = set()
-        for paper in papers:
+        # Cache reads/writes stay on this thread (SQLite); only the slow
+        # per-paper PDF download + Gemini call runs in parallel, bounded to
+        # respect Render free memory and Gemini free-tier rate limits.
+        concurrency = max(1, min(6, int(os.getenv("EXTRACT_CONCURRENCY", "4"))))
+        pending: dict[int, dict] = {}
+        results: dict[int, dict] = {}
+        for index, paper in enumerate(papers):
             with connect() as database:
                 cached = database.execute("SELECT * FROM extractions WHERE arxiv_id = ?", (paper["arxiv_id"],)).fetchone()
             if cached:
                 extraction = dict(cached)
                 extraction["techniques_used"] = json.loads(extraction.pop("techniques_used_json"))
-                extractions.append({"arxiv_id": paper["arxiv_id"], **extraction})
-                used_paper_ids.add(paper["arxiv_id"])
-                continue
-            try:
-                _, text, _ = ingest_paper(paper["arxiv_id"])
-                extraction = extract_paper(text).model_dump()
-                with connect() as database:
-                    database.execute("INSERT OR REPLACE INTO extractions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (paper["arxiv_id"], extraction["problem"], extraction["method"], extraction["key_results"], extraction["contribution"], extraction["limitations"], json.dumps(extraction["techniques_used"]), now()))
-                extractions.append({"arxiv_id": paper["arxiv_id"], **extraction})
-                used_paper_ids.add(paper["arxiv_id"])
-            except Exception as error:
-                logger.exception("Extraction failed for paper %s in job %s: %s", paper["arxiv_id"], job_id, error)
-                continue
+                results[index] = {"arxiv_id": paper["arxiv_id"], **extraction}
+            else:
+                pending[index] = paper
+
+        def extract_one(paper: dict) -> dict:
+            _, text, _ = ingest_paper(paper["arxiv_id"])
+            return extract_paper(text).model_dump()
+
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(pending))) as pool:
+                futures = {index: pool.submit(extract_one, paper) for index, paper in pending.items()}
+                for index, paper in pending.items():
+                    try:
+                        extraction = futures[index].result()
+                    except Exception as error:
+                        logger.exception("Extraction failed for paper %s in job %s: %s", paper["arxiv_id"], job_id, error)
+                        continue
+                    with connect() as database:
+                        database.execute("INSERT OR REPLACE INTO extractions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (paper["arxiv_id"], extraction["problem"], extraction["method"], extraction["key_results"], extraction["contribution"], extraction["limitations"], json.dumps(extraction["techniques_used"]), now()))
+                    results[index] = {"arxiv_id": paper["arxiv_id"], **extraction}
+        for index in sorted(results):
+            extractions.append(results[index])
+            used_paper_ids.add(results[index]["arxiv_id"])
         if not extractions:
             raise RuntimeError("All paper extractions failed.")
         update_stage(job_id, current_stage, "completed")

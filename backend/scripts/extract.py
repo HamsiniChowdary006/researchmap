@@ -36,6 +36,19 @@ def gemini_schema(value: object) -> object:
     return value
 
 
+MAX_TEXT_CHARS = 36000
+HEAD_CHARS = 28000
+TAIL_CHARS = MAX_TEXT_CHARS - HEAD_CHARS
+GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "90"))
+
+
+def trim_text(text: str) -> str:
+    """Keep the head (problem/method/results) and tail (limitations/conclusion)."""
+    if len(text) <= MAX_TEXT_CHARS:
+        return text
+    return text[:HEAD_CHARS] + "\n[... middle omitted ...]\n" + text[-TAIL_CHARS:]
+
+
 def extract_paper(text: str) -> Extraction:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -44,13 +57,14 @@ def extract_paper(text: str) -> Extraction:
     model = genai.GenerativeModel("gemini-3.6-flash")
     prompt = (
         "Extract the following ML research paper into concise factual fields. "
-        "Use only evidence from the supplied text.\n\nPAPER TEXT:\n" + text[:60000]
+        "Use only evidence from the supplied text.\n\nPAPER TEXT:\n" + trim_text(text)
     )
     last_error: Exception | None = None
     for attempt in range(3):
         try:
             response = model.generate_content(
                 prompt,
+                request_options={"timeout": GEMINI_TIMEOUT_SECONDS},
                 generation_config={
                     "response_mime_type": "application/json",
                     "response_schema": gemini_schema(Extraction.model_json_schema()),
@@ -62,7 +76,8 @@ def extract_paper(text: str) -> Extraction:
             _log_gemini_error("extraction", error)
             if attempt == 2:
                 break
-            time.sleep(2**attempt)
+            # Rate limits need a longer pause than transient errors.
+            time.sleep(10 * (attempt + 1) if "429" in str(error) else 2**attempt)
     raise RuntimeError(f"Gemini extraction failed after 3 attempts: {last_error}")
 
 
