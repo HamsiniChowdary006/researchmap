@@ -169,7 +169,7 @@ Request body:
 Constraints:
 
 - `topic` must contain at least two characters.
-- `papers_per_search` must be between `1` and `40`.
+- `papers_per_search` must be between `1` and `12`.
 
 Response:
 
@@ -250,6 +250,37 @@ Run the frontend dependency audit without modifying packages:
 ```powershell
 npm audit
 ```
+
+## Deployment (free tier: Render + Vercel)
+
+The backend runs on Render's free tier and the frontend on Vercel. Deploy
+the backend first, because the frontend needs its URL.
+
+1. **Backend (Render):** In the Render dashboard choose **New → Blueprint**,
+   select this repository, and Render reads `render.yaml` (free web service
+   `researchmap-api`, light dependencies from
+   `backend/requirements-deploy.txt`). When prompted, enter
+   `GEMINI_API_KEY` in Render only — never commit it. Wait until
+   `https://researchmap-api.onrender.com/health` returns `{"status":"ok"}`.
+2. **Frontend (Vercel):** Import this repository, set **Root Directory** to
+   `frontend/`, and add the environment variable
+   `BACKEND_URL=https://researchmap-api.onrender.com` (your Render URL).
+   Deploy. The browser talks only to the Vercel origin; Next rewrites
+   `/api/*` to the backend. If you add `BACKEND_URL` after the first
+   deploy, redeploy so the rewrite takes effect.
+
+Free-tier notes:
+
+- Render free services sleep when idle, so the first request after a pause
+  takes roughly 30–60 seconds (cold start) before searches respond.
+- SQLite storage is ephemeral on Render: jobs and cached extractions are
+  lost on restart/redeploy. Fine for a demo, not for permanent data.
+- Ranking on Render uses a lightweight TF-IDF fallback
+  (`RERANK_MODE=light`) because the cross-encoder model does not fit in
+  the free tier's memory. Locally, with `backend/requirements.txt`
+  installed, the cross-encoder is used as before.
+- Searches are rate-limited per IP and capped at 12 papers to protect the
+  Gemini quota on the public demo.
 
 ## Troubleshooting
 

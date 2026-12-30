@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 import uuid
+from collections import defaultdict, deque
 from datetime import UTC, datetime
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -13,7 +16,24 @@ from app.pipeline import STAGES, run_job
 
 
 app = FastAPI(title="ResearchMap API")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"], allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+_cors_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+_cors_origins += [origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+
+# Public-demo guardrail: each search spends Gemini quota, so cap searches
+# per client IP. In-memory is fine for a single free-tier instance.
+RATE_LIMIT_PER_HOUR = 5
+_search_hits: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _check_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    hits = _search_hits[client_ip]
+    while hits and now - hits[0] > 3600:
+        hits.popleft()
+    if len(hits) >= RATE_LIMIT_PER_HOUR:
+        raise HTTPException(429, "Rate limit reached: max 5 searches per hour from this address. Please try again later.")
+    hits.append(now)
 
 
 @app.on_event("startup")
@@ -23,7 +43,7 @@ def startup() -> None:
 
 class SearchRequest(BaseModel):
     topic: str = Field(min_length=2)
-    papers_per_search: int = Field(default=15, ge=1, le=40)
+    papers_per_search: int = Field(default=8, ge=1, le=12)
 
 
 @app.get("/health")
@@ -32,7 +52,10 @@ def health() -> dict[str, str]:
 
 
 @app.post("/api/search")
-def search(request: SearchRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
+def search(request: SearchRequest, background_tasks: BackgroundTasks, http_request: Request) -> dict[str, str]:
+    forwarded = http_request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded.split(",")[0].strip() or (http_request.client.host if http_request.client else "unknown")
+    _check_rate_limit(client_ip)
     job_id = str(uuid.uuid4())
     created_at = datetime.now(UTC).isoformat()
     with connect() as database:

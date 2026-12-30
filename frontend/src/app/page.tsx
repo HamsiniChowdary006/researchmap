@@ -4,7 +4,11 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import styles from "./page.module.css";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8011";
+// Production: same-origin "" — Next rewrites /api/* to BACKEND_URL
+// (see next.config.ts). Local dev keeps talking to uvicorn directly.
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL ??
+  (process.env.NODE_ENV === "production" ? "" : "http://127.0.0.1:8011");
 type Stage = { stage_name: string; status: string; error?: string | null };
 type Job = { id: string; topic: string; status: string };
 type JobResponse = { job: Job; stages: Stage[] };
