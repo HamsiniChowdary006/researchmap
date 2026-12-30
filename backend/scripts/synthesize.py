@@ -39,7 +39,7 @@ def synthesize(extractions: list[dict]) -> Landscape:
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required in .env")
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel("gemini-3.6-flash")
+    model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
     prompt = "Synthesize this ML research set into clusters, relationships, tensions, and open problems. Return only structured facts.\n\n" + json.dumps(extractions)
     last_error: Exception | None = None
     for attempt in range(3):

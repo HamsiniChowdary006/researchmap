@@ -54,7 +54,7 @@ def extract_paper(text: str) -> Extraction:
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required in .env")
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel("gemini-3.6-flash")
+    model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
     prompt = (
         "Extract the following ML research paper into concise factual fields. "
         "Use only evidence from the supplied text.\n\nPAPER TEXT:\n" + trim_text(text)
