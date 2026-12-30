@@ -1,0 +1,9 @@
+# Light deployment deps for free-tier hosts (Render free = 512MB):
+# no sentence-transformers/torch — rerank falls back to TF-IDF
+# (see RERANK_MODE=light in backend/scripts/rerank.py).
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+arxiv>=2.2,<3.0
+PyMuPDF>=1.24,<2.0
+google-generativeai>=0.8,<1.0
+requests>=2.32,<3.0
